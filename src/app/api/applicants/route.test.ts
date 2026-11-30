@@ -1,16 +1,21 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { findMany, count, groupBy, getSession } = vi.hoisted(() => ({
+const { findMany, count, groupBy, getSession, queryRaw } = vi.hoisted(() => ({
 	findMany: vi.fn(),
 	count: vi.fn(),
 	groupBy: vi.fn(),
 	getSession: vi.fn(),
+	queryRaw: vi.fn(),
 }));
 vi.mock("next-auth", () => ({ getServerSession: getSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({
-	db: { applicant: { findMany, count }, application: { groupBy } },
+	db: {
+		applicant: { findMany, count },
+		application: { groupBy },
+		$queryRaw: queryRaw,
+	},
 }));
 vi.mock("@/lib/logger", () => ({ logger: { error: vi.fn() } }));
 
@@ -24,6 +29,15 @@ describe("GET /api/applicants", () => {
 		getSession.mockResolvedValue({ user: {} });
 		findMany.mockResolvedValue([]);
 		count.mockResolvedValue(0);
+		// Stands in for lower(unaccent(…)) in the database.
+		queryRaw.mockImplementation(async (_sql: unknown, texts: string[]) =>
+			texts.map((text) => ({
+				folded: text
+					.normalize("NFD")
+					.replace(/\p{Diacritic}/gu, "")
+					.toLowerCase(),
+			})),
+		);
 		groupBy.mockResolvedValue([
 			{ applicantId: "a1", _count: { _all: 1 } },
 			{ applicantId: "a2", _count: { _all: 3 } },
@@ -33,7 +47,17 @@ describe("GET /api/applicants", () => {
 
 	it("rejects unauthenticated requests", async () => {
 		getSession.mockResolvedValue(null);
-		expect((await call()).status).toBe(401);
+		const res = await call();
+		expect(res.status).toBe(401);
+		expect(await res.json()).toEqual({ error: "Unauthorized" });
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		expect(findMany).not.toHaveBeenCalled();
+	});
+
+	it("marks successful responses as not cacheable", async () => {
+		const res = await call();
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
 	});
 
 	it("always excludes anonymized (deleted) applicants", async () => {
@@ -56,7 +80,12 @@ describe("GET /api/applicants", () => {
 	);
 
 	it("validates query params", async () => {
-		expect((await call("?pageSize=500")).status).toBe(400);
+		const res = await call("?pageSize=500");
+		expect(res.status).toBe(400);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		const body = await res.json();
+		expect(body.error).toBe("Invalid query parameters");
+		expect(body.details.fieldErrors).toHaveProperty("pageSize");
 		expect((await call("?ageFrom=15&ageTo=10")).status).toBe(400);
 		expect((await call("?historyFrom=3&historyTo=1")).status).toBe(400);
 	});
@@ -120,12 +149,31 @@ describe("GET /api/applicants", () => {
 					},
 				},
 			},
-			{ hometown: { contains: "Pécs", mode: "insensitive" } },
+			{ hometownSearch: { contains: "pecs" } },
 			{ newsletter: true },
 			{ id: { notIn: ["a3"] } },
-			expect.objectContaining({ OR: expect.any(Array) }),
-			expect.objectContaining({ OR: expect.any(Array) }),
+			{ searchText: { contains: "kiss" } },
+			{ searchText: { contains: "p" } },
 		]);
 		expect(count).toHaveBeenCalledWith({ where: args.where });
+		// The folded search columns stay out of the response.
+		expect(args.omit).toEqual({ searchText: true, hometownSearch: true });
+		// Hometown and search words are folded in one round trip.
+		expect(queryRaw).toHaveBeenCalledOnce();
+		expect(queryRaw.mock.calls[0][1]).toEqual(["Pécs", "kiss", "p"]);
+	});
+
+	it("searches the folded columns, ignoring accents", async () => {
+		await call("?q=KOVÁCS%20anna");
+		expect(findMany.mock.calls[0][0].where.AND).toEqual([
+			{ deletedAt: null },
+			{ searchText: { contains: "kovacs" } },
+			{ searchText: { contains: "anna" } },
+		]);
+	});
+
+	it("runs no fold query without text filters", async () => {
+		await call("?newsletter=true");
+		expect(queryRaw).not.toHaveBeenCalled();
 	});
 });

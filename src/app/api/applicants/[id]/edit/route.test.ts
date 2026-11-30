@@ -65,7 +65,9 @@ describe("POST /api/applicants/[id]/edit", () => {
 
 	it("rejects requests without a session or user id", async () => {
 		getAdminSession.mockResolvedValue(null);
-		expect((await post(body)).status).toBe(401);
+		const res = await post(body);
+		expect(res.status).toBe(401);
+		expect(await res.json()).toEqual({ error: "Unauthorized" });
 		getAdminSession.mockResolvedValue({ user: {} });
 		expect((await post(body)).status).toBe(401);
 		expect(update).not.toHaveBeenCalled();
@@ -91,7 +93,7 @@ describe("POST /api/applicants/[id]/edit", () => {
 		expect((await post(rest)).status).toBe(400);
 	});
 
-	it("saves the converted values and returns the new modification time", async () => {
+	it("saves the converted values and returns the new modification time (spec: Successful save is attributed and logged without personal data)", async () => {
 		const res = await post(body);
 		expect(res.status).toBe(200);
 		expect(res.headers.get("cache-control")).toContain("no-store");

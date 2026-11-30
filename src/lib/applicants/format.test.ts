@@ -4,10 +4,6 @@ import {
 	applicantInitials,
 	attendedCount,
 	buildEmailList,
-	formatCount,
-	formatDate,
-	formatDateRange,
-	formatDateTime,
 	fullName,
 	historyLabel,
 	isAlumni,
@@ -20,6 +16,12 @@ import {
 	STATUS_LABELS,
 } from "./format";
 import type { ApplicantApplication, ApplicantListItem } from "./types";
+import {
+	formatCount,
+	formatDate,
+	formatDateRange,
+	formatDateTime,
+} from "@/lib/format";
 
 const app = (
 	id: string,
@@ -76,7 +78,9 @@ describe("status mapping", () => {
 			WAITLISTED: "Várólista",
 			ATTENDED: "Részt vett",
 			REJECTED: "Elutasítva",
+			CANCELLED: "Lemondta",
 		});
+		expect(STATUS_BADGE_CLASSES.CANCELLED).toBe("bg-peach");
 		expect(Object.keys(STATUS_BADGE_CLASSES).sort()).toEqual(
 			Object.keys(STATUS_LABELS).sort(),
 		);

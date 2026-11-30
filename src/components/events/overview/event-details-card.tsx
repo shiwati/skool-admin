@@ -1,15 +1,15 @@
-import type { Event } from "@prisma/client";
+import type { EventRecord } from "@/lib/search-columns";
 import {
 	DetailCard,
 	KeyValueList,
 	Pill,
 } from "@/components/applicants/detail/detail-card";
-import { formatDateTime } from "@/lib/applicants/format";
 import { tagClass } from "@/lib/events/colors";
 import { formatAgeRange } from "@/lib/events/format";
+import { formatDateTime } from "@/lib/format";
 
 type DetailsEvent = Pick<
-	Event,
+	EventRecord,
 	| "from"
 	| "to"
 	| "companyName"

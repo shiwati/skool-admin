@@ -1,18 +1,28 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventListItem } from "./events-table";
 import { EventsView } from "./events-view";
 
 const nav = vi.hoisted(() => ({
 	replace: vi.fn(),
 	push: vi.fn(),
+	refresh: vi.fn(),
 	search: "",
 }));
 vi.mock("next/navigation", () => ({
-	useRouter: () => ({ replace: nav.replace, push: nav.push }),
+	useRouter: () => ({
+		replace: nav.replace,
+		push: nav.push,
+		refresh: nav.refresh,
+	}),
 	usePathname: () => "/events",
 	useSearchParams: () => new URLSearchParams(nav.search),
+}));
+const { downloadCsv } = vi.hoisted(() => ({ downloadCsv: vi.fn() }));
+vi.mock("@/lib/download", () => ({ downloadCsv }));
+vi.mock("sonner", () => ({
+	toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
 const now = "2026-11-19T12:00:00.000Z";
@@ -42,6 +52,7 @@ describe("EventsView", () => {
 		nav.search = "";
 		nav.replace.mockReset();
 		nav.push.mockReset();
+		nav.refresh.mockReset();
 	});
 
 	it("renders the header, tabs and a row", () => {
@@ -277,6 +288,52 @@ describe("EventsView on mobile (05.1 M)", () => {
 		).toHaveAttribute("href", "/applicants?eventIds=e1");
 	});
 
+	it("offers edit and delete in the row actions (spec scenarios)", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValue(Response.json({ ok: true }));
+		vi.stubGlobal("fetch", fetchMock);
+		render(
+			<EventsView
+				items={[event()]}
+				total={1}
+				counts={counts}
+				now={now}
+			/>,
+		);
+		const table = screen.getByRole("table", { name: "Programok" });
+		const openMenu = () =>
+			userEvent.click(
+				within(table).getByRole("button", {
+					name: "Műveletek: Python alapok – ősz",
+				}),
+			);
+
+		await openMenu();
+		expect(
+			screen.getByRole("menuitem", { name: "Program szerkesztése" }),
+		).toHaveAttribute("href", "/events/e1/edit");
+
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Program törlése" }),
+		);
+		const dialog = await screen.findByRole("alertdialog");
+		await userEvent.click(
+			within(dialog).getByRole("checkbox", {
+				name: "Értem, a törlés nem vonható vissza",
+			}),
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Törlés" }),
+		);
+		await waitFor(() => expect(nav.refresh).toHaveBeenCalledOnce());
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/events/e1",
+			expect.objectContaining({ method: "DELETE" }),
+		);
+		vi.unstubAllGlobals();
+	});
+
 	it("offers a floating Új program button and scrollable tabs and chips", () => {
 		render(
 			<EventsView
@@ -328,5 +385,63 @@ describe("EventsView on mobile (05.1 M)", () => {
 		).getByText("Budapest");
 		await userEvent.click(card);
 		expect(nav.push).toHaveBeenCalledWith("/events/e1");
+	});
+});
+
+describe("EventsView CSV export", () => {
+	const fetchMock = vi.fn();
+
+	beforeEach(() => {
+		nav.search = "tab=planned&q=python";
+		vi.stubGlobal("fetch", fetchMock);
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.resetAllMocks();
+	});
+
+	it("exports every matching program across pages (spec scenario)", async () => {
+		const all = Array.from({ length: 45 }, (_, i) =>
+			event({ id: `e${i}`, name: `Program ${i}` }),
+		);
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		fetchMock.mockImplementation(async () => {
+			await gate;
+			return new Response(JSON.stringify({ items: all, total: 45 }), {
+				status: 200,
+			});
+		});
+		render(
+			<EventsView
+				items={all.slice(0, 20)}
+				total={45}
+				counts={counts}
+				now={now}
+			/>,
+		);
+
+		await userEvent.click(
+			screen.getByRole("button", { name: "Exportálás CSV-be" }),
+		);
+		expect(
+			screen.getByRole("button", { name: "Exportálás…" }),
+		).toBeDisabled();
+		release();
+		await waitFor(() => expect(downloadCsv).toHaveBeenCalled());
+
+		const url = new URL(fetchMock.mock.calls[0][0], "http://x");
+		expect(url.pathname).toBe("/api/events");
+		expect(url.searchParams.get("phase")).toBe("planned");
+		expect(url.searchParams.get("q")).toBe("python");
+		expect(url.searchParams.get("page")).toBe("1");
+
+		const [filename, csv] = downloadCsv.mock.calls[0];
+		expect(filename).toMatch(/^programok-.*\.csv$/);
+		const lines = (csv as string).trimEnd().split("\r\n");
+		expect(lines).toHaveLength(1 + 45);
+		expect(
+			await screen.findByRole("button", { name: "Exportálás CSV-be" }),
+		).toBeEnabled();
 	});
 });

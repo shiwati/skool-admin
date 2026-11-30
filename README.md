@@ -72,7 +72,7 @@ src/
   components/
     charts/chart-container.tsx
     ui/button.tsx
-    data-table.tsx
+    list/                  shared pieces for server-paginated tables
   hooks/use-zod-form.ts
   lib/
     auth.ts
@@ -93,6 +93,8 @@ docker/pgadmin/servers.json
 tests/
   setup.ts
   server-only.ts
+e2e/                  # Playwright end-to-end tests (own database, see below)
+playwright.config.ts
 ```
 
 Unit tests are colocated with the code they exercise. Add only necessary application folders as features emerge.
@@ -103,7 +105,8 @@ Copy `.env.example` to `.env` for local development. Next.js loads it automatica
 
 | Variable                 | Requirement                                                                                   |
 | ------------------------ | --------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`           | PostgreSQL connection URL                                                                     |
+| `DATABASE_URL`           | Direct (non-pooled) PostgreSQL URL; used by migrations, Prisma Studio and the seed            |
+| `DATABASE_URL_POOLED`    | Optional pooled PostgreSQL URL for the app at runtime; falls back to `DATABASE_URL`           |
 | `NEXTAUTH_SECRET`        | Random secret, at least 32 characters                                                         |
 | `NEXTAUTH_URL`           | Canonical HTTP(S) application URL                                                             |
 | `GOOGLE_CLIENT_ID`       | Google OAuth client ID (see [Authentication](#authentication))                                |
@@ -182,7 +185,7 @@ NextAuth.js v4 is intentionally used instead of the v5 beta. Plan and test a del
 - Tailwind CSS v4 uses CSS-first configuration and semantic theme tokens in `src/app/globals.css`.
 - `components.json` configures shadcn/ui aliases and the neutral theme. `src/components/ui` contains locally owned primitives. Add components using `npx shadcn@latest add <component>`.
 - Lucide supplies icons. Client Components are limited to interactive boundaries.
-- `DataTable` supplies typed TanStack columns, client-side sorting, accessible markup, empty state, and pagination. It is intended for bounded datasets; introduce server-side pagination when actual requirements warrant it.
+- Lists are paginated on the server. `src/lib/list-state.ts` holds the shared URL state helpers, `src/components/list/` the sortable headers, state rows and empty states, and `usePagedQuery` the client-side page fetch.
 - `ChartContainer` provides a labelled responsive Recharts boundary. Supply accessible chart content and textual/tabular alternatives when adding real charts.
 - `useZodForm` connects React Hook Form to Zod, including input/output transforms. `formatValidationErrors` produces reusable field/form errors for server validation. Validate submitted data on the server as well as in the browser.
 
@@ -203,9 +206,16 @@ npm test
 npm run test:coverage
 npm run format:check
 npm run build
+npm run test:e2e        # Playwright, needs services:up (see below)
 ```
 
 Vitest uses Testing Library for interactive components and mocks external boundaries. Unit tests cover configuration validation, the table, form resolver integration, validation formatting, and health responses.
+
+### End-to-end tests
+
+Playwright drives the real app in Chromium. One-time setup: `npx playwright install chromium`. With the local Postgres running (`npm run services:up`), `npm run test:e2e` builds the app, starts it on port 3100 (so it does not clash with `npm run dev` on 3000) and runs `e2e/*.spec.ts`; `npm run test:e2e:ui` opens the interactive runner.
+
+The tests use their own database, `<DATABASE_URL database>_e2e` on the same server (override with `E2E_DATABASE_URL`). Before every run the setup project creates it if needed, applies the migrations, **empties it** and loads the fixtures from `e2e/support/fixtures.ts`. It refuses any database that is not local or whose name does not end in `_e2e`, so the development data is never touched. Sign-in needs no Google account: the setup writes a NextAuth `Session` row and hands its cookie to the browser. CI runs them in `.github/workflows/e2e.yml` with a throwaway Postgres service.
 
 Husky runs lint-staged on pre-commit. It formats and lints only staged files; the full checks remain required before release.
 
@@ -213,17 +223,22 @@ ESLint 9 is pinned to match the supported peer ranges of the plugins bundled by 
 
 ## CI and deployment
 
-No CI vendor or workflow is configured yet. A future pipeline can use:
+Production runs on Vercel and deploys on every push to `main`. `vercel.json` sets an ignored build step (`ignoreCommand`: `[ "$VERCEL_GIT_COMMIT_REF" != "main" ]`), so **only `main` builds automatically**; pushes to any other branch are skipped and other branches deploy only when started by hand. It also sets the build command to `npm run vercel-build`, which runs `prisma generate`, `next build` and then, **only when `VERCEL_ENV=production`**, `prisma migrate deploy` against `DATABASE_URL` (the direct connection). Preview builds never migrate. `vercel.json` also pins functions to `regions: ["fra1"]` (Frankfurt), the same region as the Neon database: every server render makes several sequential queries, so a cross-region function pays the round-trip latency on each one. Change the two together. Migration runs after a successful `next build`, before the deployment is promoted, so:
 
-```sh
-npm ci
-npm run format:check
-npm run lint
-npm run typecheck
-npm test
-npm run build
-```
+- A failed build applies no migration; a failed migration fails the deployment and the previous one keeps serving. A partially applied, failed migration blocks every later `migrate deploy` until it is fixed by hand (`prisma migrate resolve`).
+- For a short window the previous code runs against the new schema, and Instant Rollback never reverts the schema. Keep migrations backward compatible with the currently deployed code (expand/contract: add first, drop or rename in a later deploy).
+- The Vercel Production environment needs `DATABASE_URL` (direct, non-pooled: migrations take an advisory lock that a transaction-mode pooler breaks) at build time and `DATABASE_URL_POOLED` at runtime. The database must accept connections from Vercel's build machines.
 
-Provide validated environment variables to build and runtime.
+Because a manual production deploy (for example `vercel deploy --prod` from another branch) also has `VERCEL_ENV=production`, it migrates the production database too: deploy to production only from `main`.
 
-For production, provision managed/external PostgreSQL, configure secret management and TLS at your hosting platform, run migrations as a release step, and start with `npm start` after `npm run build`. The runtime needs Node.js, production dependencies, the generated Prisma client, and the Next.js build. Local Compose configuration is not a production deployment strategy.
+GitHub Actions: `.github/workflows/migrations.yml` runs on every pull request to `main` or `develop`. It applies all migrations to an empty PostgreSQL 18 service container (`prisma migrate deploy`), then fails if `prisma/schema.prisma` differs from the migrated database (`prisma migrate diff --exit-code`, i.e. a schema change without a migration). Make it, and the CI jobs below, required status checks in the `main` branch protection rule so a broken change cannot reach production.
+
+`.github/workflows/ci.yml` runs on pull requests to `main`/`develop` and on pushes to them, in three parallel jobs:
+
+- **Format, lint, typecheck, test**: `npm run format:check`, `lint`, `typecheck`, `npm test`. Every step runs even if an earlier one fails, so one run reports all problems.
+- **Build**: `npm run build` with placeholder env values that only satisfy the env schema (the build needs no database or Google access; never put real secrets there).
+- **OpenSpec validate**: `openspec validate --all --strict` (specs and active changes; pinned `@fission-ai/openspec` via `npx`). Strict mode also fails on warnings, e.g. a requirement text over 500 characters: split it or move detail into scenarios.
+
+Both workflows share `.github/actions/setup` (Node from `volta.node`, npm from `packageManager`, `npm ci`). Before opening a PR, `npm run ci:local` (`scripts/ci-local.sh`) runs the same checks locally: format, lint, typecheck, tests, build with the placeholder env, OpenSpec validation, the migration check (on a throwaway `skool_admin_ci` database it drops afterwards) and E2E with `CI=1`. It needs `npm run services:up`; `--no-e2e` skips Playwright, `--install` starts with `npm ci`. Every step runs even if one fails, and a summary lists the results.
+
+For production, provision managed/external PostgreSQL, configure secret management and TLS at your hosting platform, run migrations as a release step (on Vercel this is `vercel-build`, see above), and start with `npm start` after `npm run build`. The runtime needs Node.js, production dependencies, the generated Prisma client, and the Next.js build. Local Compose configuration is not a production deployment strategy.

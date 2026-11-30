@@ -1,7 +1,6 @@
 import { Star, ThumbsUp } from "lucide-react";
 import Link from "next/link";
 import { Card } from "@/components/ui/card";
-import { formatCount } from "@/lib/applicants/format";
 import {
 	formatScore,
 	share,
@@ -11,6 +10,7 @@ import {
 	type ScoreSummary,
 } from "@/lib/dashboard/compute";
 import { SectionHeader } from "./kpi-card";
+import { formatCount } from "@/lib/format";
 
 function Score({ summary, role }: { summary: ScoreSummary; role: string }) {
 	if (summary.average === null)
@@ -44,12 +44,9 @@ export function recommendText(label: string, r: RecommendSummary) {
 export function SatisfactionCard({
 	programs,
 	satisfaction,
-	programSelected = false,
 }: {
 	programs: ProgramSatisfaction[];
 	satisfaction: Satisfaction;
-	/** Egy programra szűrt nézet (más üres állapot-szöveg). */
-	programSelected?: boolean;
 }) {
 	const recommend = [
 		recommendText("Résztvevők", satisfaction.PARTICIPANT.recommend),
@@ -69,9 +66,7 @@ export function SatisfactionCard({
 						className="size-6 text-text-tertiary"
 					/>
 					<p className="text-sm text-text-secondary">
-						{programSelected
-							? "Ehhez a programhoz még nincs visszajelzés."
-							: "A kiválasztott időszakban még nincs visszajelzés."}
+						A kiválasztott időszakban még nincs visszajelzés.
 					</p>
 					<p className="max-w-xs text-xs text-text-tertiary">
 						A visszajelzések a program Visszajelzések fülén

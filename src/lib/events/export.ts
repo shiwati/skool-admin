@@ -1,7 +1,7 @@
-import { formatDate } from "@/lib/applicants/format";
 import { toCsv } from "@/lib/csv";
 import { eventPeople } from "./format";
 import { EVENT_STATUS_LABELS, eventStatus } from "./phase";
+import { formatDate } from "@/lib/format";
 
 /** A program exportálásához szükséges mezők (a `GET /api/events` elemének része). */
 export type ExportableEvent = {
@@ -31,7 +31,7 @@ const HEADERS = [
 	"Státusz",
 ];
 
-/** A Programok tábla oszlopai, ugyanabban a sorrendben (a táblának nincs oszlopbeállítása). */
+/** A Programok tábla összes oszlopa, alapértelmezett sorrendben (az oszlopbeállítástól függetlenül). */
 export function buildEventsCsv(
 	items: ExportableEvent[],
 	now: Date = new Date(),

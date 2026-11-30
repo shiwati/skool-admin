@@ -1,19 +1,22 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { findMany, count, groupBy, create, getSession, getAdminSession } =
+const { findMany, count, groupBy, create, getAdminSession, queryRaw } =
 	vi.hoisted(() => ({
 		create: vi.fn(),
 		getAdminSession: vi.fn(),
 		findMany: vi.fn(),
 		count: vi.fn(),
 		groupBy: vi.fn(),
-		getSession: vi.fn(),
+		queryRaw: vi.fn(),
 	}));
-vi.mock("next-auth", () => ({ getServerSession: getSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({
-	db: { event: { findMany, count, create }, application: { groupBy } },
+	db: {
+		event: { findMany, count, create },
+		application: { groupBy },
+		$queryRaw: queryRaw,
+	},
 }));
 vi.mock("@/lib/logger", () => ({ logger: { error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/lib/session", () => ({ getAdminSession }));
@@ -25,7 +28,47 @@ const call = (qs = "") => GET(new Request(`http://x/api/events${qs}`));
 describe("GET /api/events", () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
-		getSession.mockResolvedValue({ user: {} });
+		getAdminSession.mockResolvedValue({ user: {} });
+		// Stands in for lower(unaccent(…)) in the database.
+		queryRaw.mockImplementation(async (_sql: unknown, texts: string[]) =>
+			texts.map((text) => ({
+				folded: text
+					.normalize("NFD")
+					.replace(/\p{Diacritic}/gu, "")
+					.toLowerCase(),
+			})),
+		);
+	});
+
+	it("rejects unauthenticated requests", async () => {
+		getAdminSession.mockResolvedValue(null);
+		const res = await call();
+		expect(res.status).toBe(401);
+		expect(await res.json()).toEqual({ error: "Unauthorized" });
+		expect(findMany).not.toHaveBeenCalled();
+	});
+
+	it("folds every text filter in one query, in a fixed order", async () => {
+		findMany.mockResolvedValue([]);
+		count.mockResolvedValue(0);
+		await call(
+			"?q=Győr%20tábor&instructor=Péter&place=Pécs&companyName=Példa",
+		);
+		expect(queryRaw).toHaveBeenCalledOnce();
+		expect(queryRaw.mock.calls[0][1]).toEqual([
+			"Példa",
+			"Pécs",
+			"Péter",
+			"Győr",
+			"tábor",
+		]);
+	});
+
+	it("runs no fold query without text filters", async () => {
+		findMany.mockResolvedValue([]);
+		count.mockResolvedValue(0);
+		await call("?year=2026");
+		expect(queryRaw).not.toHaveBeenCalled();
 	});
 
 	it("filters by year and defaults to newest first", async () => {
@@ -34,6 +77,13 @@ describe("GET /api/events", () => {
 		await call("?year=2026&companyName=acme&instructor=béla&q=python");
 		const args = findMany.mock.calls[0][0];
 		expect(args.orderBy[0]).toEqual({ from: "desc" });
+		// The folded search columns stay out of the response.
+		expect(args.omit).toEqual({
+			nameSearch: true,
+			locationSearch: true,
+			companySearch: true,
+			instructorSearch: true,
+		});
 		expect(args.where.AND).toEqual([
 			{
 				from: {
@@ -41,11 +91,20 @@ describe("GET /api/events", () => {
 					lt: new Date("2026-12-31T23:00:00Z"),
 				},
 			},
-			{ companyName: { contains: "acme", mode: "insensitive" } },
-			{ instructor: { contains: "béla", mode: "insensitive" } },
-			{ name: { contains: "python", mode: "insensitive" } },
+			{ companySearch: { contains: "acme" } },
+			{ instructorSearch: { contains: "bela" } },
+			{ nameSearch: { contains: "python" } },
 		]);
 		expect(groupBy).not.toHaveBeenCalled();
+	});
+
+	it("sorts by partner company with programs without one last", async () => {
+		findMany.mockResolvedValue([]);
+		count.mockResolvedValue(0);
+		await call("?sort=companyName&order=desc");
+		expect(findMany.mock.calls[0][0].orderBy[0]).toEqual({
+			companyName: { sort: "desc", nulls: "last" },
+		});
 	});
 
 	it("filters by tags (any match), repeated params only, deduplicated", async () => {
@@ -64,16 +123,17 @@ describe("GET /api/events", () => {
 		const [place, phase] = findMany.mock.calls[0][0].where.AND;
 		expect(place).toEqual({
 			OR: [
-				{ location: { contains: "pécs", mode: "insensitive" } },
-				{ companyName: { contains: "pécs", mode: "insensitive" } },
+				{ locationSearch: { contains: "pecs" } },
+				{ companySearch: { contains: "pecs" } },
 			],
 		});
 		expect(phase).toEqual({ to: { gte: expect.any(Date) } });
 	});
 
-	it("rejects an unknown phase", async () => {
+	it("rejects an unknown phase, including the former `active`", async () => {
 		const res = await call("?phase=draft");
 		expect(res.status).toBe(400);
+		expect((await call("?phase=active")).status).toBe(400);
 		expect(findMany).not.toHaveBeenCalled();
 	});
 
@@ -136,11 +196,16 @@ describe("POST /api/events", () => {
 		getAdminSession.mockResolvedValue(null);
 		const res = await post({});
 		expect(res.status).toBe(401);
+		expect(await res.json()).toEqual({ error: "Unauthorized" });
 		expect(create).not.toHaveBeenCalled();
 	});
 
 	it("rejects invalid bodies", async () => {
-		expect((await post("{")).status).toBe(400);
+		const malformed = await post("{");
+		expect(malformed.status).toBe(400);
+		expect(await malformed.json()).toEqual({
+			error: "Invalid request body",
+		});
 		const res = await post({
 			name: "",
 			from: "2026-05-02",
@@ -150,6 +215,69 @@ describe("POST /api/events", () => {
 		const json = await res.json();
 		expect(json.details.fieldErrors).toHaveProperty("name");
 		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("rejects an end one day before the start with an error on `to`", async () => {
+		const res = await post({
+			name: "Tábor",
+			from: "2026-07-02T08:00:00Z",
+			to: "2026-07-01T08:00:00Z",
+		});
+		expect(res.status).toBe(400);
+		const { fieldErrors } = (await res.json()).details;
+		expect(fieldErrors).toHaveProperty("to");
+		expect(fieldErrors).not.toHaveProperty("from");
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("rejects a blank name and a negative capacity", async () => {
+		const res = await post({
+			name: "   ",
+			from: "2026-07-01T08:00:00Z",
+			to: "2026-07-05T16:00:00Z",
+			capacity: -1,
+		});
+		expect(res.status).toBe(400);
+		const { fieldErrors } = (await res.json()).details;
+		expect(fieldErrors).toHaveProperty("name");
+		expect(fieldErrors).toHaveProperty("capacity");
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("rejects an invalid sheet URL", async () => {
+		const res = await post({
+			name: "Tábor",
+			from: "2026-07-01T08:00:00Z",
+			to: "2026-07-05T16:00:00Z",
+			applicationSheetUrl: "not a url",
+		});
+		expect(res.status).toBe(400);
+		expect((await res.json()).details.fieldErrors).toHaveProperty(
+			"applicationSheetUrl",
+		);
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("defaults capacity to 0 and stores blank optional text as null", async () => {
+		create.mockResolvedValue({ id: "e2" });
+		const res = await post({
+			name: "Tábor",
+			from: "2026-07-01T08:00:00Z",
+			to: "2026-07-05T16:00:00Z",
+			location: "",
+			instructor: "  ",
+			applicationSheetUrl: null,
+		});
+		expect(res.status).toBe(201);
+		const { data } = create.mock.calls[0][0];
+		expect(data).toMatchObject({
+			capacity: 0,
+			tags: [],
+			mentors: [],
+			location: null,
+			instructor: null,
+			applicationSheetUrl: null,
+		});
 	});
 
 	it("creates the event and returns its id", async () => {

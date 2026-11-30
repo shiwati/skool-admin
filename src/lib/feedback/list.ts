@@ -2,7 +2,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { cache } from "react";
 import { z } from "zod";
-import { budapestYearRange } from "@/lib/api/query";
+import { budapestYearRange, foldedContains, foldSearch } from "@/lib/api/query";
 import { db } from "@/lib/db";
 import type { Answers } from "./parse";
 import type { Recommend } from "./questions";
@@ -21,6 +21,8 @@ export const feedbackQuerySchema = z.object({
 	q: optionalText.catch(undefined),
 	role: z.enum(["PARTICIPANT", "MENTOR"]).optional().catch(undefined),
 	eventId: optionalText.catch(undefined),
+	/** A program cége (`Event.companyName`, pontos egyezés). */
+	company: optionalText.catch(undefined),
 	/** Naptári év (pl. „2026”): a program kezdete szerint. */
 	period: z
 		.string()
@@ -75,16 +77,25 @@ export type FeedbackListPage = {
 	stats: FeedbackStats;
 };
 
-function where(query: FeedbackQuery): Prisma.FeedbackWhereInput {
+/**
+ * A szűrők. A szöveges keresés a teljes kifejezésre illeszt, kis- és
+ * nagybetűt, ékezetet nem nézve: a `search_text`-et a triggere hajtogatja,
+ * a begépelt szöveget ugyanazzal a függvénnyel hajtogatjuk.
+ */
+async function where(query: FeedbackQuery): Promise<Prisma.FeedbackWhereInput> {
+	const [folded] = await foldSearch(db, query.q ? [query.q] : []);
 	return {
 		...(query.eventId && { eventId: query.eventId }),
 		...(query.role && { role: query.role }),
-		...(query.period && {
-			event: { from: budapestYearRange(Number(query.period)) },
+		...((query.period || query.company) && {
+			event: {
+				...(query.period && {
+					from: budapestYearRange(Number(query.period)),
+				}),
+				...(query.company && { companyName: query.company }),
+			},
 		}),
-		...(query.q && {
-			searchText: { contains: query.q.toLowerCase() },
-		}),
+		...(folded && { searchText: foldedContains(folded) }),
 	};
 }
 
@@ -121,8 +132,10 @@ const itemSelect = {
 	answers: true,
 } as const;
 
-async function stats(query: FeedbackQuery): Promise<FeedbackStats> {
-	const filter = where(query);
+async function stats(
+	query: FeedbackQuery,
+	filter: Prisma.FeedbackWhereInput,
+): Promise<FeedbackStats> {
 	const [aggregate, recommendGroups, participantEvents] = await Promise.all([
 		db.feedback.aggregate({
 			where: filter,
@@ -150,11 +163,11 @@ async function stats(query: FeedbackQuery): Promise<FeedbackStats> {
 	// A kitöltési arányt csak a szövegkereséstől független halmazon értelmezzük.
 	let responseRate: number | null = null;
 	if (!query.q && participantEvents.length > 0) {
+		// Az anonimizált résztvevők is a nevezőbe számítanak.
 		const attended = await db.application.count({
 			where: {
 				status: "ATTENDED",
 				eventId: { in: participantEvents.map((g) => g.eventId) },
-				applicant: { deletedAt: null },
 			},
 		});
 		const responses = participantEvents.reduce(
@@ -175,7 +188,7 @@ async function stats(query: FeedbackQuery): Promise<FeedbackStats> {
 export async function listFeedback(
 	query: FeedbackQuery,
 ): Promise<FeedbackListPage> {
-	const filter = where(query);
+	const filter = await where(query);
 	const total = await db.feedback.count({ where: filter });
 	const pageCount = Math.max(1, Math.ceil(total / FEEDBACK_PAGE_SIZE));
 	const page = Math.min(query.page, pageCount);
@@ -190,7 +203,7 @@ export async function listFeedback(
 			skip: (page - 1) * FEEDBACK_PAGE_SIZE,
 			take: FEEDBACK_PAGE_SIZE,
 		}),
-		stats(query),
+		stats(query, filter),
 	]);
 	return {
 		items: rows.map(toItem),
@@ -221,6 +234,19 @@ export async function feedbackEventOptions(): Promise<
 		select: { id: true, name: true },
 		orderBy: { from: "desc" },
 	});
+}
+
+/** Cégek a szűrőhöz: amelyek programjaihoz van visszajelzés, ábécé szerint. */
+export async function feedbackCompanyOptions(): Promise<string[]> {
+	const rows = await db.event.findMany({
+		where: { companyName: { not: null }, feedbacks: { some: {} } },
+		select: { companyName: true },
+		distinct: ["companyName"],
+	});
+	return rows
+		.map((r) => r.companyName)
+		.filter((name): name is string => Boolean(name?.trim()))
+		.sort((a, b) => a.localeCompare(b, "hu"));
 }
 
 /** Az utolsó importált visszajelzés ideje (a fejléc „utolsó szinkron” sorához). */

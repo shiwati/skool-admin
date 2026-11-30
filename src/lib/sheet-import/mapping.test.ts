@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { duplicateKey, mapHeaders, parseRow, serialToDate } from "./mapping";
+import { historyFieldLabel } from "@/lib/applicants/detail-labels";
+import {
+	APPLICATION_FIELD_LABELS,
+	APPLICATION_FIELDS,
+	mapHeaders,
+	parseRow,
+	serialToDate,
+} from "./mapping";
 
 // Header row copied from a real Skool form response sheet.
 const HEADERS = [
@@ -61,6 +68,30 @@ describe("mapHeaders", () => {
 		});
 		expect(unmapped).toEqual(["1. oszlop"]);
 		expect(missingRequired).toEqual([]);
+	});
+
+	it("uses the first matching column and leaves later ones unmapped", () => {
+		const { columns, unmapped } = mapHeaders([
+			"  VEZETÉKNÉV ",
+			"Vezetéknév (újra)",
+			"Utónév",
+			"Póló méret",
+		]);
+		expect(columns).toEqual({ lastName: 0, firstName: 2 });
+		expect(unmapped).toEqual(["Vezetéknév (újra)", "Póló méret"]);
+	});
+
+	it("maps the parent e-mail header to the parent e-mail, not the address", () => {
+		const { columns } = mapHeaders([
+			"Szülő e-mail címe",
+			"E-mail cím",
+			"Szülő lakcíme",
+		]);
+		expect(columns).toMatchObject({
+			parentEmail: 0,
+			email: 1,
+			parentAddress: 2,
+		});
 	});
 
 	it("reports missing required columns", () => {
@@ -128,6 +159,13 @@ describe("parseRow", () => {
 });
 
 describe("serialToDate", () => {
+	it("reads the timestamp in the sheet's time zone", () => {
+		// 2025-03-01 10:00 in Budapest is CET (UTC+1).
+		expect(serialToDate(45717 + 10 / 24, "Europe/Budapest")).toEqual(
+			new Date("2025-03-01T09:00:00Z"),
+		);
+	});
+
 	it("applies the sheet's time zone including DST", () => {
 		// 2025-07-01 08:30 in Budapest is CEST (UTC+2).
 		expect(serialToDate(45839 + 8.5 / 24, "Europe/Budapest")).toEqual(
@@ -136,19 +174,29 @@ describe("serialToDate", () => {
 	});
 });
 
-describe("duplicateKey", () => {
-	it("ignores case, accents and extra spaces", () => {
-		expect(duplicateKey(" Kovács", "Anna  Mária", "Anna@Example.com")).toBe(
-			duplicateKey("kovacs", "anna maria", "anna@example.com"),
-		);
-		expect(duplicateKey("Kovács", "Anna", "a@x.hu")).not.toBe(
-			duplicateKey("Kovács", "Anna", "b@x.hu"),
-		);
-	});
-});
-
 it("still recognises the older Sigma wording", () => {
 	expect(mapHeaders(["Hallottál már a Sigmáról?"]).columns).toEqual({
 		companyAwareness: 0,
+	});
+});
+
+describe("APPLICATION_FIELD_LABELS", () => {
+	it("uses the same labels as the change history", () => {
+		for (const field of APPLICATION_FIELDS) {
+			if (field === "receivedAt") continue;
+			expect(APPLICATION_FIELD_LABELS[field]).toBe(
+				historyFieldLabel(field),
+			);
+		}
+	});
+
+	it("labels the form's problem question as the problem to solve", () => {
+		expect(APPLICATION_FIELD_LABELS.solvedProblem).toBe(
+			"Megoldandó probléma",
+		);
+		expect(APPLICATION_FIELD_LABELS.parentAddress).toBe("Szülő címe");
+		expect(APPLICATION_FIELD_LABELS.receivedAt).toBe(
+			"Jelentkezés időpontja (időbélyeg)",
+		);
 	});
 });

@@ -7,7 +7,7 @@
 
 import type { ApplicationStatus } from "@/lib/applicants/types";
 
-const TIME_ZONE = "Europe/Budapest";
+import { formatDecimal, TIME_ZONE } from "@/lib/format";
 
 export type StatusBreakdown = Partial<Record<ApplicationStatus, number>>;
 
@@ -280,21 +280,22 @@ export function hometownDistribution(
 	return rows;
 }
 
-const ratioFormat = new Intl.NumberFormat("hu-HU", {
-	minimumFractionDigits: 1,
-	maximumFractionDigits: 1,
-});
-
-/** 2.43 → "2,4×" */
-export function formatRatio(ratio: number): string {
-	return `${ratioFormat.format(ratio)}×`;
+/**
+ * Darabszám szerint csökkenő sorrend (az „Egyéb” sor is a számával áll
+ * sorba); a „Nincs adat” sor mindig a végén marad. Egyező darabszámnál az
+ * eredeti sorrend marad.
+ */
+export function orderByCount(rows: CountRow[]): CountRow[] {
+	const known = rows.filter((r) => r.label !== MISSING_LABEL);
+	const missing = rows.filter((r) => r.label === MISSING_LABEL);
+	return [...known.sort((a, b) => b.count - a.count), ...missing];
 }
 
 /** Előjeles szám egy tizedesre: 0.3 → "+0,3", −0.3 → "−0,3". */
 export function formatSignedDecimal(value: number): string {
 	const rounded = Math.round(value * 10) / 10;
 	const sign = rounded > 0 ? "+" : rounded < 0 ? "−" : "±";
-	return `${sign}${ratioFormat.format(Math.abs(rounded))}`;
+	return `${sign}${formatDecimal(Math.abs(rounded))}`;
 }
 
 /** Előjeles egész százalék: 18.2 → "+18%". */
@@ -315,6 +316,12 @@ export type FeedbackStat = {
 	overallScore: number | null;
 	recommend: string | null;
 };
+
+/** Az átlagolt mezők: a program azonosítása nélkül is összesíthető. */
+export type FeedbackScore = Pick<
+	FeedbackStat,
+	"role" | "overallScore" | "recommend"
+>;
 
 /** Átlag (1–5) és az átlagba számító kitöltések száma; üresen `average: null`. */
 export type ScoreSummary = { average: number | null; count: number };
@@ -342,7 +349,7 @@ export type ProgramSatisfaction = {
 	mentor: ScoreSummary;
 };
 
-function scoreSummary(rows: FeedbackStat[]): ScoreSummary {
+function scoreSummary(rows: FeedbackScore[]): ScoreSummary {
 	let sum = 0;
 	let count = 0;
 	for (const row of rows) {
@@ -353,7 +360,7 @@ function scoreSummary(rows: FeedbackStat[]): ScoreSummary {
 	return { average: count ? sum / count : null, count };
 }
 
-function recommendSummary(rows: FeedbackStat[]): RecommendSummary {
+function recommendSummary(rows: FeedbackScore[]): RecommendSummary {
 	const out = { yes: 0, maybe: 0, no: 0, total: 0 };
 	for (const row of rows) {
 		if (
@@ -369,7 +376,7 @@ function recommendSummary(rows: FeedbackStat[]): RecommendSummary {
 }
 
 /** Szerepkörönkénti elégedettség (résztvevő / mentor külön). */
-export function satisfactionByRole(rows: FeedbackStat[]): Satisfaction {
+export function satisfactionByRole(rows: FeedbackScore[]): Satisfaction {
 	const of = (role: FeedbackRoleKey): RoleSatisfaction => {
 		const own = rows.filter((r) => r.role === role);
 		return {
@@ -409,7 +416,7 @@ export function programSatisfaction(
 
 /** 4.63 → "4,6" */
 export function formatScore(score: number): string {
-	return ratioFormat.format(score);
+	return formatDecimal(score);
 }
 
 /** Egész százalék a teljeshez képest (0, ha nincs teljes). */

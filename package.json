@@ -15,6 +15,7 @@
 		"dev": "next dev",
 		"dev:all": "npm run services:up && prisma migrate deploy && prisma generate && prisma db seed && next dev",
 		"build": "prisma generate && next build",
+		"vercel-build": "prisma generate && next build && if [ \"$VERCEL_ENV\" = production ]; then prisma migrate deploy; else echo \"Skipping prisma migrate deploy (VERCEL_ENV=${VERCEL_ENV:-unset})\"; fi",
 		"start": "next start",
 		"lint": "eslint . --max-warnings=0",
 		"lint:fix": "eslint . --fix",
@@ -24,6 +25,8 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"test:coverage": "vitest run --coverage",
+		"test:e2e": "playwright test",
+		"test:e2e:ui": "playwright test --ui",
 		"db:generate": "prisma generate",
 		"db:migrate": "prisma migrate dev",
 		"db:deploy": "prisma migrate deploy",
@@ -34,7 +37,8 @@
 		"services:up": "docker compose up -d --wait",
 		"services:down": "docker compose down",
 		"prepare": "husky",
-		"postinstall": "prisma generate"
+		"postinstall": "prisma generate",
+		"ci:local": "bash scripts/ci-local.sh"
 	},
 	"dependencies": {
 		"@hookform/resolvers": "6.0.2",
@@ -42,7 +46,6 @@
 		"@prisma/adapter-pg": "7.10.1",
 		"@prisma/client": "7.10.1",
 		"@radix-ui/react-slot": "1.5.0",
-		"@tanstack/react-table": "9.3.1",
 		"class-variance-authority": "0.7.1",
 		"clsx": "2.1.1",
 		"dotenv": "18.0.9",
@@ -63,6 +66,7 @@
 		"zod": "4.6.7"
 	},
 	"devDependencies": {
+		"@playwright/test": "1.65.0",
 		"@tailwindcss/postcss": "4.3.3",
 		"@testing-library/jest-dom": "7.0.1",
 		"@testing-library/react": "16.3.3",

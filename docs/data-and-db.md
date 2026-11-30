@@ -1,6 +1,7 @@
 # Adatbázis
 
 - PostgreSQL, Prisma 7. A `db` singleton: `src/lib/db.ts` (`@prisma/adapter-pg` pool, dev hot reload alatt újrahasznosítva).
+- Két kapcsolati URL: a `DATABASE_URL` a **direkt** (pooler nélküli) kapcsolat, ezt használja a Prisma CLI (`prisma.config.ts`: migrációk, Studio) és a seed; a `DATABASE_URL_POOLED` (opcionális) a **poololt** kapcsolat, ezt kapja futásidőben a `db`. Ha a poololt nincs megadva, a `db` is a `DATABASE_URL`-t használja. Prisma 7-ben nincs `directUrl`: a sémában nincs URL, a CLI a configból, az app az adapterből veszi.
 - Generátor: `prisma-client-js` (a `@next-auth/prisma-adapter` miatt). A Prisma CLI konfigja: `prisma.config.ts`.
 - `pino`, `pino-pretty` és a Prisma csomagok a `next.config.ts` `serverExternalPackages` listájában vannak.
 
@@ -8,11 +9,17 @@
 
 - Új migráció: `npm run db:migrate -- --name leiras` → **commitold** a `prisma/migrations/` tartalmát.
 - Alkalmazás (deploy/CI): `npm run db:deploy`. Prodban soha `db push` vagy `migrate dev`.
+- **Éles migráció a Vercel buildben fut**: a `vercel.json` build parancsa az `npm run vercel-build` (`prisma generate` → `next build` → `prisma migrate deploy`, de az utolsó lépés **csak `VERCEL_ENV=production`** esetén; preview build nem migrál). A migráció a `DATABASE_URL`-t (direkt kapcsolat) használja, a sikeres build után, a deployment élesítése előtt fut. Sikertelen build → nincs migráció; sikertelen migráció → a deployment elbukik, a régi marad élesben, de a félbemaradt migrációt kézzel kell rendbe tenni (`prisma migrate resolve`), addig minden további `migrate deploy` megáll.
+- **Csak a `main` buildel automatikusan**: a `vercel.json` `ignoreCommand`-ja (`[ "$VERCEL_GIT_COMMIT_REF" != "main" ]`) minden más branch pusht kihagy, azokat csak kézzel lehet deployolni. Kézi production deploy (pl. `vercel deploy --prod` másik branchről) is `VERCEL_ENV=production`, tehát **az is migrálja az éles DB-t**: prodra csak `main`-ről deployolj.
+- **Function régió = DB régió**: a `vercel.json` `regions: ["fra1"]` (Frankfurt) beállítása a Vercel functionöket a Neon adatbázis mellé teszi. Egy oldalbetöltés több egymás utáni lekérdezést futtat, így régiók között minden kör plusz késleltetést jelent; ha a DB régiója változik, ezt is át kell állítani. Hobby csomagon csak egy régió adható meg.
+- **PR-ellenőrzés** (`.github/workflows/migrations.yml`, PR `main`-re vagy `develop`-ra): üres PostgreSQL 18-on lefuttatja az összes migrációt (`prisma migrate deploy`), majd elbukik, ha a `schema.prisma` eltér a migrált adatbázistól (`prisma migrate diff --exit-code`: sémaváltozás migráció nélkül). Lokálisan ugyanez: `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`.
+- **A migráció legyen visszafelé kompatibilis** a jelenleg élesben futó kóddal (expand/contract): rövid ideig a régi kód fut az új sémán, és a Vercel Instant Rollback a sémát nem állítja vissza. Oszlop törlése/átnevezése két külön deployban: előbb a kód ne használja, aztán a migráció törölje.
 - `20261028212000_auth_infrastructure`: NextAuth táblák.
 - `20261119171300_domain_models`: `applicant`, `application`, `event`, `history`, `application_status` enum.
 - `20261119172536_applicants_soft_delete`: `applicant.deleted_at` / `deleted_by` (GDPR-törlés, lásd lent).
 - `20261119184343_applicant_duplicates_and_source_key`: `applicant.duplicate_key` / `duplicate_flag` (sync-duplikátumok), `application.source_key`; az `application` egyedi kulcsa `(event_id, applicant_id)` helyett `(event_id, source_key)`.
 - `20261119205135_duplicate_dismissals`: `duplicate_dismissal` tábla („nem duplikáció” döntések jelentkezőpáronként, rendezett `applicant_a_id < applicant_b_id`, kaszkád törléssel).
+- `20261122134323_accent_insensitive_search`: `unaccent` bővítmény, ékezet nélküli keresőoszlopok (`applicant.search_text`, `hometown_search`; `event.name_search`, `location_search`, `company_search`, `instructor_search`) és a triggereik; a `feedback.search_text`-et a saját triggere hajtogatja. Lásd „Keresés”.
 - A Prisma 7 a `migrate dev` után **nem** generál klienst automatikusan: futtasd az `npx prisma generate`-et (vagy az `npm run typecheck`-et).
 
 ## Lokális mintaadat (seed)
@@ -35,6 +42,15 @@ Az éles adatot az app tölti majd be Google Sheetből, bejelentkezett adminkén
 
 `npm run services:up` indítja a Postgrest (:5432) és a pgAdmint (:5050) Docker Compose-szal; a pgAdmin szerverlistája: `docker/pgadmin/servers.json`.
 
+## Keresés (kis- és nagybetű, ékezet nélkül)
+
+- A lista-szűrők szövegét (jelentkező: keresés, „Település”; program: keresés, „Helyszín / partner”, „Cég”, „Oktató”; visszajelzés: keresés) **hajtogatott oszlopokon** keressük: `lower(unaccent(…))`. A Prisma a `where`-ben nem tud SQL-függvényt hívni, ezért ezek valódi oszlopok.
+- Az oszlopokat **`BEFORE INSERT OR UPDATE` triggerek** töltik (`applicant_search_columns`, `event_search_columns`, `feedback_search_text`), így minden írás után azonnal kereshető a rekord (import, szerkesztés, összevonás, anonimizálás, seed, kézi SQL). Az app soha nem írja őket. A jelentkező `search_text`-je a keresztnév, a vezetéknév és az e-mail újsorral összefűzve, hogy egy szó ne illeszkedjen két mező határán.
+- A begépelt szöveget ugyanazzal a függvénnyel hajtogatjuk, az adatbázisban: `foldSearch` (`src/lib/api/query.ts`), egy kérésben egyszer. Szándékosan nem JS-ben: a `normalize("NFD")` például a `ł`, `ø`, `ß` betűt nem bontja, az `unaccent` igen.
+- **A triggerek és függvények nincsenek a `schema.prisma`-ban**, a `migrate diff` nem látja őket. Ha egy migráció újraépíti ezeket a táblákat, a triggereket is újra létre kell hozni. Az E2E szűrőtesztek (`e2e/writes/filters.spec.ts`) azonnal elbuknak, ha hiányoznak.
+- A teljes sort visszaadó lekérdezések az `omit: APPLICANT_SEARCH_OMIT` / `EVENT_SEARCH_OMIT` (`src/lib/search-columns.ts`) beállítással kihagyják a keresőoszlopokat, így azok nem kerülnek API-válaszba és propba. Új lista- vagy részlet-lekérdezésnél is így tegyél.
+- Az éles adatbázis **Neon**; az `unaccent` a támogatott bővítményei között van, a migráció (`CREATE EXTENSION IF NOT EXISTS unaccent`) az adatbázis tulajdonosi szerepkörével létrehozhatja. Más szolgáltatóra költözéskor ezt ellenőrizni kell.
+
 ## Jelentkező törlése (GDPR, anonimizálás)
 
 Jelentkezőt fizikailag nem törlünk. A törlés (`anonymizeApplicants`, `src/lib/applicants/anonymize.ts`) egy tranzakcióban fut:
@@ -44,11 +60,13 @@ Jelentkezőt fizikailag nem törlünk. A törlés (`anonymizeApplicants`, `src/l
 - A jelentkezések (program, státusz, dátumok) megmaradnak, a szabad szöveges válaszaik törlődnek.
 - A `history` sorokból (`table_name` = `applicant` vagy `application`, `record_id` = az érintett id) kikerülnek a régi és új értékek, egy új sor (`field_name` = `deletedAt`) pedig rögzíti a törlést.
 
-Minden jelentkezőt olvasó lekérdezésnek `deletedAt: null`-ra kell szűrnie (a `GET /api/applicants` ezt teszi). Lokálisan: a `db:seed` upsertje egy törölt mintajelentkezőnek visszaírja a személyes adatait, de a `deletedAt`-et nem nullázza, így a jelentkező rejtve marad. Teljes visszaállításhoz használd a `db:seed:reset`-et.
+Minden **személyeket listázó/mutató** lekérdezésnek `deletedAt: null`-ra kell szűrnie (a `GET /api/applicants` ezt teszi). **Kivétel: a statisztikák** (dashboard, riport résztvevőszám, visszajelzések kitöltési aránya) az anonimizált jelentkezők jelentkezéseit is számolják — az anonimizálás épp ezért van.
+
+**Duplikátum-összevonás ≠ GDPR-törlés:** összevonáskor a beolvasztott jelentkező jelentkezései és History sorai a megtartott jelentkezőhöz kerülnek, a rekordja **véglegesen törlődik** (ugyanaz a személy, egynek kell látszania mindenhol). Az újraimportálást az `Application.sourceKey` akadályozza meg, ami a jelentkezéssel együtt költözik. Lokálisan: a `db:seed` upsertje egy törölt mintajelentkezőnek visszaírja a személyes adatait, de a `deletedAt`-et nem nullázza, így a jelentkező rejtve marad. Teljes visszaállításhoz használd a `db:seed:reset`-et.
 
 ## History
 
-A `History` tábla mezőszintű változásnapló (`tableName`, `fieldName`, `recordId`, régi/új érték, ki változtatta). Konvenció: a `tableName` az adatbázistábla neve (`@@map`, pl. `applicant`), a `fieldName` a Prisma-mezőnév, az érték szövegként (szám és logikai is, pl. `"2010"`, `"true"`).
+A `History` tábla mezőszintű változásnapló (`tableName`, `fieldName`, `recordId`, régi/új érték, ki változtatta). Konvenció: a `tableName` az adatbázistábla neve (`@@map`, pl. `applicant`), a `fieldName` a Prisma-mezőnév, az érték szövegként (szám és logikai is, pl. `"2010"`, `"true"`). Írás és szűrés közösen: `src/lib/history/write.ts` (`APPLICANT_TABLE`, `APPLICATION_TABLE`, `EVENT_TABLE`, `historyRow(s)`, `applicantHistoryWhere` – a jelentkező és a jelentkezései sorai, ezt használja a változásnapló és a GDPR-törlés is).
 
 Írói:
 

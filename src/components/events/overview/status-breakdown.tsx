@@ -1,14 +1,11 @@
 import Link from "next/link";
 import { DetailCard } from "@/components/applicants/detail/detail-card";
-import {
-	formatCount,
-	STATUS_BADGE_CLASSES,
-	STATUS_LABELS,
-} from "@/lib/applicants/format";
+import { STATUS_BADGE_CLASSES, STATUS_LABELS } from "@/lib/applicants/format";
 import type { ApplicationStatus } from "@/lib/applicants/types";
 import { eventApplicantsHref } from "@/lib/events/links";
 import type { StatusCounts } from "@/lib/events/list";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/format";
 
 const ORDER: ApplicationStatus[] = [
 	"APPLIED",
@@ -16,6 +13,7 @@ const ORDER: ApplicationStatus[] = [
 	"WAITLISTED",
 	"ATTENDED",
 	"REJECTED",
+	"CANCELLED",
 ];
 
 export function StatusBreakdown({
@@ -70,7 +68,21 @@ export function StatusBreakdown({
 								STATUS_BADGE_CLASSES[status],
 							)}
 						/>
-						<span className="flex-1">{STATUS_LABELS[status]}</span>
+						<span className="flex-1">
+							{/* A non-empty status opens the tab filtered to it. */}
+							{counts[status] > 0 ? (
+								<Link
+									href={eventApplicantsHref(eventId, {
+										status,
+									})}
+									className="underline-offset-2 hover:text-info-fg hover:underline"
+								>
+									{STATUS_LABELS[status]}
+								</Link>
+							) : (
+								STATUS_LABELS[status]
+							)}
+						</span>
 						<span className="font-mono">
 							{formatCount(counts[status])}
 						</span>
