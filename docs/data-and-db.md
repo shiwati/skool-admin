@@ -34,6 +34,24 @@ Cél: fejlesztéshez legyen alapadat a **lokális** adatbázisban, ami az éles 
 - A seed csak a `DATABASE_URL`-t igényli, nem az app teljes env-jét.
 - Figyelem: a `dev:all` minden indításkor visszaírja a seedelt sorokat a fájl szerinti állapotra (upsert), tehát a lokális kézi módosításukat felülírja.
 
+## Régi adatok betöltése (egyszeri migráció)
+
+A korábbi évek (2014–2026) Google Sheet exportjából (CSV-k a gitignore-olt `temp/migration-source` mappában) készül az éles kezdőadat. **Személyes (kiskorúakra vonatkozó) adat: a CSV-k és a kimenet sosem kerülhet gitbe.**
+
+1. `npm run legacy:convert` — a CSV-ket `src/lib/legacy-import/` értelmezi, `dataFileSchema`-val validálja, és a `temp/legacy-out/` mappába írja a `legacy.json`-t (személyes adat!) és a `report.json`-t (csak számok és sorhivatkozások). Hibával áll le, ha egy forrássor nem számolható el.
+2. `npm run legacy:load` — **szárazon fut**, csak összesít. Írás: `-- --apply`; nem lokális adatbázisra emellett `--confirm-host=<hoszt>` kell. Nem üres `Event`/`Applicant`/`Application` táblára `--wipe-existing` nélkül megtagadja a futást; a törlés ekkor a visszajelzéseket, riportokat, előzményeket, duplikáció-elvetéseket is érinti, a `User`/`Account`/`Session` megmarad. Egyetlen tranzakció, a végén darabszám-ellenőrzés, eltérésnél visszagörgeti. Éles betöltés előtt készíts adatbázis-mentést.
+
+Szabályok (részletek: [gaps-and-decisions.md](gaps-and-decisions.md)):
+
+- **Forrás**: évenkénti űrlapválasz-lapok (`2018`…`2026`, `2014-2017`); a `…final` lapok a megtartott programok pontos dátumával és résztvevőivel; a `_v2` lapok másolatok (összevonódnak); az „Összes lány” / „Total girls” lapok csak a hírlevél-tagságot adják (és ellenőrzésként szolgálnak).
+- **Személy** = normalizált név (kis/nagybetű, ékezet nélkül) + születési év; az e-mail nem azonosít (testvérek osztoznak rajta). Hiányos adat is bekerül: hiányzó névrész `(ismeretlen)`.
+- **Esemény** = év + cég + dátum (a cégnév-változatok egyesítve); a `…final` lapok programjaihoz társulnak a nyers sorok. Az események `archív` címkét kapnak, a pontatlan dátumúak leírása jelzi ezt.
+- **Státusz**: `…final` lap → `ATTENDED`; 2014–2017 lap → `ATTENDED`; űrlaplapokon a „Résztvevő” oszlop, a kézi megjegyzések (lemondta, betelt…) szerint `CANCELLED`/`WAITLISTED`/`REJECTED`, egyébként `APPLIED`. A „Státusz” oszlop (volt-e már Skoolban) → `pastParticipationSkool`, nem a jelentkezés státusza.
+- A hírlevél-lap tagjai (és az űrlapon feliratkozók) `newsletter = true`. A duplikáció-jelölés (`duplicateKey`/`duplicateFlag`) a betöltő számolja ki egyben.
+- **Elcsúszott oszlopok**: egyes lapokon (2026, kisebb részben 2018–2024) több eltérő űrlap sorai állnak egy fejléc alatt, ezért a szülői blokk sorról sorra máshol van. Ha a szülői cellák tartalma nem illik a mezőjébe, a szülő e-mail-címe a horgony, és a szomszédos cellákból olvassuk ki a nevet, anyja nevét, lakcímet, telefont (`realignParentBlock`, `columns.ts`). Ha nincs szülői e-mail, csak a mezőjébe illő cella marad meg; rossz helyre sosem kerül adat. A gyermek felcserélt e-mail/telefon oszlopát is javítja.
+- Cég nélküli program: a 2014–2017 lapon a névvel rendelkező, cég nélküli program a Skool saját programja; a program nevében szereplő „LEGO” cégnek számít.
+- Azonosítók determinisztikusak (`lg_…`), ugyanabból a forrásból ugyanazt az adatot adják.
+
 ## Sheet-import (tervezett)
 
 Az éles adatot az app tölti majd be Google Sheetből, bejelentkezett adminként. A seed adatfájl-formátuma (`dataFileSchema`) úgy készült, hogy az import ugyanebbe a formába konvertálhasson és ugyanazt a validációt használja. Nyitott: a Sheet sorainak nincs id-ja, a jelentkezőnek nincs természetes egyedi kulcsa, ezt az import tervezésekor kell eldönteni ([gaps-and-decisions.md](gaps-and-decisions.md)).
