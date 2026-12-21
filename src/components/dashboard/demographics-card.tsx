@@ -12,7 +12,7 @@ import { Segmented } from "./segmented";
 type View = "age" | "hometown";
 
 const VIEWS = [
-	{ value: "age", label: "Életkor" },
+	{ value: "age", label: "Életkor a programon" },
 	{ value: "hometown", label: "Település" },
 ] as const satisfies readonly { value: View; label: string }[];
 

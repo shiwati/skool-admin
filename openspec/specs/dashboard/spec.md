@@ -85,7 +85,7 @@ The "Átlagos elégedettség" KPI SHALL show the participant average overall sco
 
 ### Requirement: Demographics
 
-"Demográfia" SHALL show the age ("Életkor") or hometown ("Település") distribution of the applications to programs starting in the period. Without applications it SHALL show "A kiválasztott időszakban még nincs jelentkezés."
+"Demográfia" SHALL show the age ("Életkor a programon") or hometown ("Település") distribution of the applications to programs starting in the period. Without applications it SHALL show "A kiválasztott időszakban még nincs jelentkezés."
 
 #### Scenario: Empty period
 
