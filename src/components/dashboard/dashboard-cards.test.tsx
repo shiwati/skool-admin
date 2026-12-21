@@ -88,6 +88,10 @@ describe("DemographicsCard", () => {
 			screen.queryByRole("group", { name: "Év" }),
 		).not.toBeInTheDocument();
 
+		expect(
+			screen.getByRole("button", { name: "Életkor a programon" }),
+		).toBeInTheDocument();
+
 		await user.click(screen.getByRole("button", { name: "Település" }));
 		expect(screen.getByText("Ózd")).toBeInTheDocument();
 	});
